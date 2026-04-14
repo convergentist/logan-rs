@@ -1,0 +1,5 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch>=2.0.0
+gradio>=5.0.0,<6.0.0
+numpy
+audioop-lts
