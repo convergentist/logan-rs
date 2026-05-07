@@ -44,6 +44,10 @@ enum Cmd {
         /// Image resize target (square).
         #[arg(long, default_value_t = 64)]
         img_size: i64,
+
+        /// Path to save training metrics CSV (e.g. metrics.csv).
+        #[arg(long)]
+        metrics: Option<String>,
     },
 
     /// Export trained weights + tracing script for HuggingFace deployment.
@@ -94,12 +98,14 @@ fn main() -> Result<()> {
             batch_size,
             latent_dim,
             img_size,
+            metrics,
         } => {
             let cfg = WganConfig {
                 latent_dim,
                 img_size,
                 batch_size,
                 epochs,
+                metrics_path: metrics,
                 ..Default::default()
             };
 
@@ -107,7 +113,7 @@ fn main() -> Result<()> {
             let dataset = dataset::load_recurrence_plots(&data, cfg.img_size)?;
             eprintln!("loaded {} images", dataset.size()[0]);
 
-            let (vs_g, _vs_c) = train::train(&dataset, &cfg, device)?;
+            let (vs_g, _vs_c, _metrics) = train::train(&dataset, &cfg, device)?;
 
             export::export_generator(&vs_g, latent_dim, &output)?;
             eprintln!("done.");
