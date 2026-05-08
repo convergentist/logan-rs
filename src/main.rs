@@ -1,91 +1,113 @@
-mod dataset;
-mod export;
-mod model;
-mod train;
+//! `logan-rs` CLI — Stage-4 W-GAN-GP for the HFT-RP-WGAN pipeline.
+//!
+//! ```text
+//! logan-rs train       --data <DIR> --out-dir <DIR> --seed <U64> [--budget-mins N] [--legacy-png]
+//! logan-rs export      --weights <PATH> --output <PATH>
+//! logan-rs generate    --model <PATH> --n <N>
+//! ```
+//!
+//! `train` is the wallclock-bounded Stage-4 trainer. It loads
+//! `dataset::load_dp_tensors` by default; the legacy PNG/JPG path is
+//! kept behind `--legacy-png` for single-image debugging only.
+
+use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use std::path::PathBuf;
 use tch::Device;
 
-use train::WganConfig;
+use logan::dataset;
+use logan::export;
+use logan::model;
+use logan::train::{train_one_seed, TrainOpts, WganConfig};
 
-#[derive(Parser)]
-#[command(name = "logan-rs", about = "WGAN-GP on limit order book recurrence plots")]
+#[derive(Parser, Debug)]
+#[command(
+    name = "logan-rs",
+    version,
+    about = "W-GAN-GP for the HFT-RP-WGAN pipeline (NeurIPS 2026 Stage 4)"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
 }
 
-#[derive(Subcommand)]
+#[derive(Subcommand, Debug)]
 enum Cmd {
-    /// Train the WGAN-GP on a directory of recurrence plot images.
+    /// Train one (cell, seed) end-to-end with Stage-4 four-axis
+    /// diagnostics, wallclock-bounded loop, and per-5k-step
+    /// checkpointing.
     Train {
-        /// Directory containing recurrence plot images (png/jpg).
+        /// Directory containing per-bucket *.msgpack normalized DP
+        /// tensors (default: produced by `tarel run-stage-one
+        /// --produce-dp-rp`). When `--legacy-png` is set, this is
+        /// instead a directory of PNG/JPG recurrence-plot images.
         #[arg(short, long)]
         data: PathBuf,
 
-        /// Path to save the trained generator weights.
-        #[arg(short, long, default_value = "generator.pt")]
-        output: PathBuf,
+        /// Output directory: receives diagnostics.msgpack,
+        /// checkpoints/, optional failure.json.
+        #[arg(short = 'o', long)]
+        out_dir: PathBuf,
 
-        /// Number of training epochs.
-        #[arg(long, default_value_t = 200)]
-        epochs: i64,
+        /// Cell identifier in `<exchange>:<symbol>` form (informational
+        /// only; embedded in failure.json).
+        #[arg(long, default_value = "unknown")]
+        cell: String,
 
-        /// Batch size.
+        /// Per-seed RNG seed (process-start). `0` is fine for one-off
+        /// runs; tarel run-stage-two derives per-(cell, seed) seeds
+        /// via SHA-256 instead.
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+
+        /// Wallclock budget in minutes. Default 20 per Part I.
+        #[arg(long, default_value_t = 20)]
+        budget_mins: u64,
+
+        /// Latent vector dimension. Locked at 128 by default.
+        #[arg(long, default_value_t = 128)]
+        latent_dim: i64,
+
+        /// Batch size. Locked at 64 by default.
         #[arg(long, default_value_t = 64)]
         batch_size: i64,
 
-        /// Latent vector dimension.
-        #[arg(long, default_value_t = 128)]
-        latent_dim: i64,
-
-        /// Image resize target (square).
+        /// Image size (square). Locked at 64 by default.
         #[arg(long, default_value_t = 64)]
         img_size: i64,
 
-        /// Path to save training metrics CSV (e.g. metrics.csv).
-        #[arg(long)]
-        metrics: Option<String>,
+        /// Use the legacy PNG/JPG dataset path instead of the
+        /// MessagePack DP tensors (debugging only).
+        #[arg(long, default_value_t = false)]
+        legacy_png: bool,
     },
 
-    /// Export trained weights + tracing script for HuggingFace deployment.
+    /// Export trained weights + tracing script.
     Export {
-        /// Path to saved generator weights (.weights.pt produced by train).
         #[arg(short, long)]
         weights: PathBuf,
-
-        /// Output path for the TorchScript model.
         #[arg(short, long, default_value = "generator_traced.pt")]
         output: PathBuf,
-
-        /// Latent vector dimension (must match training).
         #[arg(long, default_value_t = 128)]
         latent_dim: i64,
     },
 
-    /// Generate sample images from a traced TorchScript model.
+    /// Generate samples from a traced TorchScript model.
     Generate {
-        /// Path to TorchScript model (.pt).
         #[arg(short, long)]
         model: PathBuf,
-
-        /// Number of samples to generate.
         #[arg(short, long, default_value_t = 16)]
         n: i64,
-
-        /// Output directory for generated images.
         #[arg(short, long, default_value = "samples")]
         output: PathBuf,
-
-        /// Latent vector dimension.
         #[arg(long, default_value_t = 128)]
         latent_dim: i64,
     },
 }
 
 fn main() -> Result<()> {
+    tracing_subscriber::fmt::init();
     let cli = Cli::parse();
     let device = Device::cuda_if_available();
     eprintln!("device: {:?}", device);
@@ -93,68 +115,72 @@ fn main() -> Result<()> {
     match cli.cmd {
         Cmd::Train {
             data,
-            output,
-            epochs,
-            batch_size,
+            out_dir,
+            cell,
+            seed,
+            budget_mins,
             latent_dim,
+            batch_size,
             img_size,
-            metrics,
+            legacy_png,
         } => {
+            // Load dataset.
+            let dataset = if legacy_png {
+                eprintln!("loading legacy PNG/JPG from {}", data.display());
+                dataset::load_recurrence_plots(&data, img_size)?
+            } else {
+                eprintln!("loading DP tensors from {}", data.display());
+                dataset::load_dp_tensors(&data)?
+            };
+            eprintln!("loaded {} samples", dataset.size()[0]);
+
             let cfg = WganConfig {
                 latent_dim,
                 img_size,
                 batch_size,
-                epochs,
-                metrics_path: metrics,
                 ..Default::default()
             };
+            let opts = TrainOpts {
+                config: cfg,
+                budget_mins,
+                seed,
+                cell,
+                out_dir,
+            };
 
-            eprintln!("loading recurrence plots from {}", data.display());
-            let dataset = dataset::load_recurrence_plots(&data, cfg.img_size)?;
-            eprintln!("loaded {} images", dataset.size()[0]);
-
-            let (vs_g, _vs_c, _metrics) = train::train(&dataset, &cfg, device)?;
-
-            export::export_generator(&vs_g, latent_dim, &output)?;
-            eprintln!("done.");
+            let outcome = train_one_seed(&dataset, &opts, device)?;
+            eprintln!(
+                "done: g_steps={} c_steps={} wallclock={:.1}s failed={} \
+                 em_gap_mean={:.4} em_gap_stdev={:.4} mode_ckpts={} curv_ckpts={}",
+                outcome.generator_steps, outcome.critic_steps,
+                outcome.wallclock_secs, outcome.failed,
+                outcome.em_gap_final.0, outcome.em_gap_final.1,
+                outcome.n_mode_checkpoints, outcome.n_curvature_checkpoints,
+            );
+            if outcome.failed {
+                std::process::exit(2);
+            }
         }
 
-        Cmd::Export {
-            weights,
-            output,
-            latent_dim,
-        } => {
-            // Re-create VarStore, load weights, then export
-            let vs_g = tch::nn::VarStore::new(device);
+        Cmd::Export { weights, output, latent_dim } => {
+            let mut vs_g = tch::nn::VarStore::new(device);
             let _gen = model::Generator::new(&vs_g.root(), latent_dim);
-            // vs_g.load() expects the file saved by vs.save()
-            // The train command saves to <output>.weights.pt
-            let mut vs_g = vs_g;
             vs_g.load(&weights)?;
             export::export_generator(&vs_g, latent_dim, &output)?;
         }
 
-        Cmd::Generate {
-            model: model_path,
-            n,
-            output,
-            latent_dim,
-        } => {
+        Cmd::Generate { model: model_path, n, output, latent_dim } => {
             std::fs::create_dir_all(&output)?;
             let model = export::load_generator(&model_path, device)?;
             let samples = export::generate_samples(&model, n, latent_dim, device);
-
-            // Denormalise from [-1, 1] to [0, 255] and save as PNG
             let samples = ((samples + 1.0) * 127.5).clamp(0.0, 255.0).to_kind(tch::Kind::Uint8);
-
             for i in 0..n {
-                let img = samples.get(i); // [1, H, W]
+                let img = samples.get(i);
                 let path = output.join(format!("sample_{i:04}.png"));
                 tch::vision::image::save(&img, &path)?;
                 eprintln!("saved {}", path.display());
             }
         }
     }
-
     Ok(())
 }

@@ -1,0 +1,25 @@
+{
+  "version": "v0.1.0",
+  "description": "Stage-2 stability score per engineering_proposal.md Part I. Components: 0.25 each of EM-gap mean, GP-magnitude mean, mode-coverage headline, critic-loss curvature mean. Rank-normalised within (cell) across the seed population. W-GAN-GP hyperparameters: β1=0, β2=0.9, lr=1e-4, λ_GP=10, batch=64, latent=128, n_critic=5. Wallclock budget = 20 min/seed.",
+  "weights": {
+    "em_gap": 0.25,
+    "gp_magnitude": 0.25,
+    "mode_coverage": 0.25,
+    "curvature": 0.25
+  },
+  "rank_normalisation_policy": "within_cell_v1",
+  "wallclock_budget_mins": 20,
+  "n_critic": 5,
+  "latent_dim": 128,
+  "batch_size": 64,
+  "adam_beta1": 0.0,
+  "adam_beta2": 0.9,
+  "learning_rate": 0.0001,
+  "lambda_gp": 10.0,
+  "curvature_delta_fraction": 0.1,
+  "mode_coverage_samples": 10000,
+  "mode_coverage_vram_budget_bytes": 2147483648,
+  "mode_coverage_tile_rows": 1000,
+  "diagnostic_chunk_size": 1000,
+  "checkpoint_every_n_steps": 5000
+}
