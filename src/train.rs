@@ -179,6 +179,15 @@ pub fn train_one_seed(
         cfg.batch_size
     );
 
+    // Move the entire dataset onto the training device once. Per-batch
+    // index_select then runs entirely on-device (no CPU↔GPU copies per
+    // step). Datasets are small (~1 MB per cell) so this is essentially
+    // free even on a 4 GB VRAM budget. Without this shadow,
+    // dataset.index_select(0, &idx) panics with
+    // "Expected all tensors to be on the same device" because `perm`
+    // is allocated on `device` while `dataset` stayed on CPU.
+    let dataset = dataset.to_device(device);
+
     // Pre-flatten the training set for the mode-coverage diagnostic.
     // Flatten over channel/H/W → [N, D] where D = 1·64·64 = 4096.
     let pool_flat = dataset
