@@ -16,7 +16,7 @@ name = "logan-rs"
 path = "src/main.rs"
 
 [dependencies]
-tch = "0.22"
+tch = "0.18"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 ndarray = "0.16"
