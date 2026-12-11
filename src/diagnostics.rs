@@ -55,8 +55,16 @@ pub struct EmGapSample {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct GpSample {
     pub step: u64,
-    /// `(||∇_x̂ D(x̂)||_2 − 1)²` averaged over the batch.
+    /// `(||∇_x̂ D(x̂)||_2 − 1)²` averaged over the batch (penalty, target 0).
     pub gp: f64,
+    /// `||∇_x̂ D(x̂)||_2` averaged over the batch (Lipschitz norm, target 1).
+    /// NaN in streams written before spec v0.2.0.
+    #[serde(default = "nan")]
+    pub grad_norm: f64,
+}
+
+fn nan() -> f64 {
+    f64::NAN
 }
 
 /// Mode-coverage measurement at a 5k-step checkpoint.
@@ -180,8 +188,8 @@ impl DiagnosticStream {
         self.maybe_flush()
     }
 
-    pub fn push_gp(&mut self, step: u64, gp: f64) -> Result<()> {
-        self.gp_buf.push(GpSample { step, gp });
+    pub fn push_gp(&mut self, step: u64, gp: f64, grad_norm: f64) -> Result<()> {
+        self.gp_buf.push(GpSample { step, gp, grad_norm });
         self.maybe_flush()
     }
 
@@ -426,7 +434,7 @@ mod tests {
         let mut s = DiagnosticStream::create(path.clone(), 50).unwrap();
         for step in 0..120 {
             s.push_em_gap(step, step as f64 * 0.1).unwrap();
-            s.push_gp(step, (step % 7) as f64).unwrap();
+            s.push_gp(step, (step % 7) as f64, 1.0).unwrap();
         }
         s.flush_all().unwrap();
 

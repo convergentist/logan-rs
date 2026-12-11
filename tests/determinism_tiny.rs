@@ -98,7 +98,7 @@ fn diagnostic_stream_byte_identical_on_replay() {
         let mut s = DiagnosticStream::create(path, 50).unwrap();
         for i in 0..120_u64 {
             s.push_em_gap(i, (i as f64) * 0.01).unwrap();
-            s.push_gp(i, (i as f64).sin()).unwrap();
+            s.push_gp(i, (i as f64).sin(), 1.0).unwrap();
         }
         s.flush_all().unwrap();
     }

@@ -61,8 +61,8 @@ enum Cmd {
         #[arg(long, default_value_t = 0)]
         seed: u64,
 
-        /// Wallclock budget in minutes. Default 20 per Part I.
-        #[arg(long, default_value_t = 20)]
+        /// Wallclock budget in minutes. Default 10 (spec v0.2.0).
+        #[arg(long, default_value_t = 10)]
         budget_mins: u64,
 
         /// Latent vector dimension. Locked at 128 by default.

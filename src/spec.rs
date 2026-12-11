@@ -27,6 +27,10 @@ use serde::{Deserialize, Serialize};
 /// `specs/StabilityScoreSpec_v0_1_0.json`.
 pub const STABILITY_SPEC_VERSION: &str = "v0.1.0";
 
+/// v0.2.0: checkpoint every 1,000 generator steps
+/// with all four axes at each checkpoint; 10-minute wallclock budget.
+pub const STABILITY_SPEC_VERSION_V0_2_0: &str = "v0.2.0";
+
 /// Identifier of the rank-normalisation policy. Bumping this
 /// invalidates prior Stage-2 scores and requires a spec-version bump.
 pub const RANK_NORMALISATION_POLICY: &str = "within_cell_v1";
@@ -128,6 +132,27 @@ impl StabilityScoreSpec {
         }
     }
 
+    /// v0.2.0: v0.1.0 with `checkpoint_every_n_steps = 1000` and
+    /// `wallclock_budget_mins = 10`. GP samples also carry the mean
+    /// critic gradient norm `||∇_x̂ D(x̂)||_2` (target 1).
+    pub fn v0_2_0() -> Self {
+        Self {
+            version: STABILITY_SPEC_VERSION_V0_2_0.into(),
+            description:
+                "Stage-2 stability score. Components: 0.25 each of EM-gap mean, \
+                 GP-penalty mean (target 0), mode-coverage headline, critic-loss \
+                 curvature mean. Rank-normalised within (cell) across the seed \
+                 population. W-GAN-GP hyperparameters: β1=0, β2=0.9, lr=1e-4, \
+                 λ_GP=10, batch=64, latent=128, n_critic=5. Wallclock budget = \
+                 10 min/seed. Checkpoint (all four axes) every 1000 generator steps. \
+                 Mean critic gradient norm logged per critic step (target 1)."
+                    .into(),
+            wallclock_budget_mins: 10,
+            checkpoint_every_n_steps: 1000,
+            ..Self::v0_1_0()
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let s = self.weights.em_gap + self.weights.gp_magnitude
             + self.weights.mode_coverage + self.weights.curvature;
@@ -175,6 +200,19 @@ impl StabilityScoreSpec {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v0_2_0_is_v0_1_0_with_1k_checkpoints_and_10_min() {
+        let a = StabilityScoreSpec::v0_1_0();
+        let b = StabilityScoreSpec::v0_2_0();
+        b.validate().unwrap();
+        assert_eq!(b.version, "v0.2.0");
+        assert_eq!(b.checkpoint_every_n_steps, 1000);
+        assert_eq!(b.wallclock_budget_mins, 10);
+        assert_eq!(a.lambda_gp, b.lambda_gp);
+        assert_eq!(a.batch_size, b.batch_size);
+        assert_eq!(a.n_critic, b.n_critic);
+    }
 
     #[test]
     fn v0_1_0_validates() {

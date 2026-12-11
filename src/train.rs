@@ -12,7 +12,7 @@
 //!   loss, write `failure.json` with `{seed, config, step, reason:
 //!   "early_nan"}` and terminate cleanly (`failed: true`).
 //! - Four-axis diagnostics streamed via [`crate::diagnostics`].
-//! - Per-5k-step checkpointing via [`crate::checkpoint`].
+//! - Per-checkpoint (1k steps in spec v0.2.0) checkpointing via [`crate::checkpoint`].
 //! - Locked hyperparameters: β1=0, β2=0.9, lr=1e-4, λ_GP=10,
 //!   batch=64, latent=128, n_critic=5 (validated against
 //!   [`crate::spec::StabilityScoreSpec`] at run start).
@@ -51,7 +51,7 @@ pub struct WganConfig {
 
 impl Default for WganConfig {
     fn default() -> Self {
-        let s = StabilityScoreSpec::v0_1_0();
+        let s = StabilityScoreSpec::v0_2_0();
         Self {
             latent_dim: s.latent_dim,
             img_size: 64,
@@ -87,7 +87,7 @@ impl Default for TrainOpts {
     fn default() -> Self {
         Self {
             config: WganConfig::default(),
-            budget_mins: StabilityScoreSpec::v0_1_0().wallclock_budget_mins,
+            budget_mins: StabilityScoreSpec::v0_2_0().wallclock_budget_mins,
             seed: 0,
             cell: "unknown".into(),
             out_dir: PathBuf::from("."),
@@ -141,7 +141,7 @@ pub fn train_one_seed(
     crate::determinism::seed_all(opts.seed)?;
 
     let cfg = &opts.config;
-    let spec = StabilityScoreSpec::v0_1_0();
+    let spec = StabilityScoreSpec::v0_2_0();
     spec.validate()
         .map_err(|e| anyhow::anyhow!("StabilityScoreSpec validation failed: {e}"))?;
     anyhow::ensure!(
@@ -206,7 +206,7 @@ pub fn train_one_seed(
     let mut early_nan_seen: bool = false;
     // L(0) for the curvature finite-difference at each checkpoint.
     // Initial NaN is overwritten on the first generator step (always
-    // happens before the first checkpoint at step ≥ 5000).
+    // happens before the first checkpoint).
     #[allow(unused_assignments)]
     let mut last_g_loss: f64 = f64::NAN;
     let mut n_mode_checkpoints = 0_usize;
@@ -230,7 +230,7 @@ pub fn train_one_seed(
 
                 let c_real = critic.forward_t(&real).mean(Kind::Float);
                 let c_fake = critic.forward_t(&fake).mean(Kind::Float);
-                let gp = gradient_penalty(&critic, &real, &fake, device);
+                let (gp, gp_grad_norm) = gradient_penalty(&critic, &real, &fake, device);
                 let c_loss = &c_fake - &c_real + cfg.lambda_gp * &gp;
 
                 let c_loss_v = f64::try_from(&c_loss).unwrap_or(f64::NAN);
@@ -274,7 +274,8 @@ pub fn train_one_seed(
                 let em_gap = f64::try_from(&c_real).unwrap_or(f64::NAN)
                     - f64::try_from(&c_fake).unwrap_or(f64::NAN);
                 diag.push_em_gap(c_step, em_gap)?;
-                diag.push_gp(c_step, gp_v)?;
+                let grad_norm_v = f64::try_from(&gp_grad_norm).unwrap_or(f64::NAN);
+                diag.push_gp(c_step, gp_v, grad_norm_v)?;
                 c_step += 1;
             }
 
@@ -289,7 +290,7 @@ pub fn train_one_seed(
 
             g_step += 1;
 
-            // ── Per-5k-step checkpoint + heavy diagnostics ─────────
+            // ── Checkpoint (every spec.checkpoint_every_n_steps) + heavy diagnostics
             if g_step >= next_checkpoint {
                 let meta = CheckpointMeta {
                     step: g_step,
@@ -487,7 +488,10 @@ fn sample_z(batch: i64, latent_dim: i64, device: Device) -> Tensor {
     Tensor::randn([batch, latent_dim, 1, 1], (Kind::Float, device))
 }
 
-fn gradient_penalty(critic: &Critic, real: &Tensor, fake: &Tensor, device: Device) -> Tensor {
+/// Returns `(penalty, mean_grad_norm)`: the batch-mean of
+/// `(||∇_x̂ D(x̂)||_2 − 1)²` and the detached batch-mean of
+/// `||∇_x̂ D(x̂)||_2` (the Lipschitz quantity, target 1).
+fn gradient_penalty(critic: &Critic, real: &Tensor, fake: &Tensor, device: Device) -> (Tensor, Tensor) {
     let batch = real.size()[0];
     let alpha = Tensor::rand([batch, 1, 1, 1], (Kind::Float, device));
     let real_part: Tensor = &alpha * real;
@@ -497,7 +501,9 @@ fn gradient_penalty(critic: &Critic, real: &Tensor, fake: &Tensor, device: Devic
     let grads = Tensor::run_backward(&[scores.sum(Kind::Float)], &[&interpolated], true, true);
     let grad = &grads[0];
     let grad_norm = grad.view([batch, -1]).norm_scalaropt_dim(2, &[1], false);
-    ((grad_norm - 1.0).pow_tensor_scalar(2)).mean(Kind::Float)
+    let mean_norm = grad_norm.mean(Kind::Float).detach();
+    let penalty = (grad_norm - 1.0).pow_tensor_scalar(2).mean(Kind::Float);
+    (penalty, mean_norm)
 }
 
 // ── Legacy epoch-based train (retained for backward compat) ───────────────
@@ -572,7 +578,7 @@ pub fn train(
                 let fake = generator.forward_t(&z).detach();
                 let c_real = crt.forward_t(&real).mean(Kind::Float);
                 let c_fake = crt.forward_t(&fake).mean(Kind::Float);
-                let gp = gradient_penalty(&crt, &real, &fake, device);
+                let (gp, _) = gradient_penalty(&crt, &real, &fake, device);
                 let c_loss = &c_fake - &c_real + cfg.lambda_gp * &gp;
                 opt_c.zero_grad(); c_loss.backward(); opt_c.step();
             }
