@@ -53,6 +53,7 @@ fn tiny_config_diagnostics_msgpack_bit_identical_on_rerun() {
         // config — so this test path only verifies the *diagnostics
         // stream byte-identity*, not the full train_one_seed gate.
         budget_mins: 0, // 0 → won't enter the loop; we trigger via short budget
+        max_generator_steps: None,
         seed: 0xC001D00D,
         cell: "ci:tiny".into(),
         out_dir: dir.path().join("a"),

@@ -175,7 +175,7 @@ mod tests {
 
         // Each component's mean_rank_norm is mean(1/3, 2/3, 1) = 2/3.
         // Score = 4 × 0.25 × 2/3 = 2/3.
-        let expected_mean_rn = (1.0 / 3.0 + 2.0 / 3.0 + 1.0) / 3.0;
+        let expected_mean_rn: f64 = (1.0 / 3.0 + 2.0 / 3.0 + 1.0) / 3.0;
         assert!((expected_mean_rn - 2.0 / 3.0).abs() < 1e-12);
         assert!((s.score - 2.0 / 3.0).abs() < 1e-12);
         assert_eq!(s.n_seeds, 3);

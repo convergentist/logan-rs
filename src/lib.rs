@@ -32,6 +32,7 @@
 
 pub mod checkpoint;
 pub mod dataset;
+pub mod device;
 pub mod determinism;
 pub mod diagnostics;
 pub mod export;

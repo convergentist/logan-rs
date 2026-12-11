@@ -27,8 +27,8 @@ use serde::{Deserialize, Serialize};
 /// `specs/StabilityScoreSpec_v0_1_0.json`.
 pub const STABILITY_SPEC_VERSION: &str = "v0.1.0";
 
-/// v0.2.0: checkpoint every 1,000 generator steps
-/// with all four axes at each checkpoint; 10-minute wallclock budget.
+/// v0.2.0: fixed 500 generator steps per seed, checkpoint every 100
+/// generator steps with all four axes at each checkpoint.
 pub const STABILITY_SPEC_VERSION_V0_2_0: &str = "v0.2.0";
 
 /// Identifier of the rank-normalisation policy. Bumping this
@@ -67,6 +67,9 @@ pub struct StabilityScoreSpec {
     pub rank_normalisation_policy: String,
     /// Per-seed wallclock budget in minutes (default 20).
     pub wallclock_budget_mins: u64,
+    /// Fixed generator-step count per seed. 0 = wallclock-bounded run.
+    #[serde(default)]
+    pub generator_steps: u64,
     /// Critic-step ratio (n_critic). Locked at 5.
     pub n_critic: i64,
     /// Latent dimension. Locked at 128.
@@ -116,6 +119,7 @@ impl StabilityScoreSpec {
             weights: StabilityComponentWeights::default(),
             rank_normalisation_policy: RANK_NORMALISATION_POLICY.into(),
             wallclock_budget_mins: 20,
+            generator_steps: 0,
             n_critic: 5,
             latent_dim: 128,
             batch_size: 64,
@@ -132,9 +136,9 @@ impl StabilityScoreSpec {
         }
     }
 
-    /// v0.2.0: v0.1.0 with `checkpoint_every_n_steps = 1000` and
-    /// `wallclock_budget_mins = 10`. GP samples also carry the mean
-    /// critic gradient norm `||∇_x̂ D(x̂)||_2` (target 1).
+    /// v0.2.0: v0.1.0 with `generator_steps = 500` (no wallclock bound)
+    /// and `checkpoint_every_n_steps = 100`. GP samples also carry the
+    /// mean critic gradient norm `||∇_x̂ D(x̂)||_2` (target 1).
     pub fn v0_2_0() -> Self {
         Self {
             version: STABILITY_SPEC_VERSION_V0_2_0.into(),
@@ -143,12 +147,13 @@ impl StabilityScoreSpec {
                  GP-penalty mean (target 0), mode-coverage headline, critic-loss \
                  curvature mean. Rank-normalised within (cell) across the seed \
                  population. W-GAN-GP hyperparameters: β1=0, β2=0.9, lr=1e-4, \
-                 λ_GP=10, batch=64, latent=128, n_critic=5. Wallclock budget = \
-                 10 min/seed. Checkpoint (all four axes) every 1000 generator steps. \
+                 λ_GP=10, batch=64, latent=128, n_critic=5. Fixed 500 generator \
+                 steps/seed. Checkpoint (all four axes) every 100 generator steps. \
                  Mean critic gradient norm logged per critic step (target 1)."
                     .into(),
-            wallclock_budget_mins: 10,
-            checkpoint_every_n_steps: 1000,
+            wallclock_budget_mins: 0,
+            generator_steps: 500,
+            checkpoint_every_n_steps: 100,
             ..Self::v0_1_0()
         }
     }
@@ -202,13 +207,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn v0_2_0_is_v0_1_0_with_1k_checkpoints_and_10_min() {
+    fn v0_2_0_is_v0_1_0_with_500_steps_and_100_step_checkpoints() {
         let a = StabilityScoreSpec::v0_1_0();
         let b = StabilityScoreSpec::v0_2_0();
         b.validate().unwrap();
         assert_eq!(b.version, "v0.2.0");
-        assert_eq!(b.checkpoint_every_n_steps, 1000);
-        assert_eq!(b.wallclock_budget_mins, 10);
+        assert_eq!(b.checkpoint_every_n_steps, 100);
+        assert_eq!(b.generator_steps, 500);
+        assert_eq!(b.wallclock_budget_mins, 0);
         assert_eq!(a.lambda_gp, b.lambda_gp);
         assert_eq!(a.batch_size, b.batch_size);
         assert_eq!(a.n_critic, b.n_critic);
@@ -228,6 +234,7 @@ mod tests {
         assert_eq!(s.weights.mode_coverage, 0.25);
         assert_eq!(s.weights.curvature, 0.25);
         assert_eq!(s.wallclock_budget_mins, 20);
+        assert_eq!(s.generator_steps, 0);
         assert_eq!(s.n_critic, 5);
         assert_eq!(s.latent_dim, 128);
         assert_eq!(s.batch_size, 64);

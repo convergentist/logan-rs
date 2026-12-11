@@ -6,13 +6,13 @@
 //! - The outer loop is `while wallclock_remaining()` — *not* an
 //!   epoch counter (the epoch loop lives in the legacy [`train`]
 //!   function for backward compat).
-//! - Default budget = 20 minutes per seed; overridable via
-//!   `TrainOpts::budget_mins`.
+//! - Stops at `TrainOpts::max_generator_steps` when set (spec v0.2.0:
+//!   500), otherwise at the wallclock budget `TrainOpts::budget_mins`.
 //! - NaN protection: if the *first 1000 critic steps* produce a NaN
 //!   loss, write `failure.json` with `{seed, config, step, reason:
 //!   "early_nan"}` and terminate cleanly (`failed: true`).
 //! - Four-axis diagnostics streamed via [`crate::diagnostics`].
-//! - Per-checkpoint (1k steps in spec v0.2.0) checkpointing via [`crate::checkpoint`].
+//! - Per-checkpoint (100 steps in spec v0.2.0) checkpointing via [`crate::checkpoint`].
 //! - Locked hyperparameters: β1=0, β2=0.9, lr=1e-4, λ_GP=10,
 //!   batch=64, latent=128, n_critic=5 (validated against
 //!   [`crate::spec::StabilityScoreSpec`] at run start).
@@ -72,8 +72,11 @@ impl Default for WganConfig {
 #[derive(Debug, Clone)]
 pub struct TrainOpts {
     pub config: WganConfig,
-    /// Per-seed wallclock budget in minutes (default 20).
+    /// Per-seed wallclock budget in minutes. 0 with
+    /// `max_generator_steps` set = no wallclock bound.
     pub budget_mins: u64,
+    /// Fixed generator-step count per seed.
+    pub max_generator_steps: Option<u64>,
     /// Process-start RNG seed (passed to `crate::determinism::seed_all`).
     pub seed: u64,
     /// Cell identifier (informational; embedded in failure.json).
@@ -88,6 +91,7 @@ impl Default for TrainOpts {
         Self {
             config: WganConfig::default(),
             budget_mins: StabilityScoreSpec::v0_2_0().wallclock_budget_mins,
+            max_generator_steps: Some(StabilityScoreSpec::v0_2_0().generator_steps),
             seed: 0,
             cell: "unknown".into(),
             out_dir: PathBuf::from("."),
@@ -198,7 +202,13 @@ pub fn train_one_seed(
 
     // Wallclock loop.
     let budget = std::time::Duration::from_secs(opts.budget_mins * 60);
+    let time_bounded = opts.max_generator_steps.is_none() || opts.budget_mins > 0;
+    let max_g_steps = opts.max_generator_steps;
     let train_start = Instant::now();
+    let should_stop = |g: u64| {
+        max_g_steps.is_some_and(|n| g >= n)
+            || (time_bounded && train_start.elapsed() >= budget)
+    };
 
     let mut g_step: u64 = 0;
     let mut c_step: u64 = 0;
@@ -212,12 +222,12 @@ pub fn train_one_seed(
     let mut n_mode_checkpoints = 0_usize;
     let mut n_curvature_checkpoints = 0_usize;
 
-    'outer: while train_start.elapsed() < budget {
+    'outer: while !should_stop(g_step) {
         // Build a fresh shuffled mini-batch of size cfg.batch_size.
         let perm = Tensor::randperm(n_samples, (Kind::Int64, device));
         let n_batches = n_samples / cfg.batch_size;
         for batch_i in 0..n_batches {
-            if train_start.elapsed() >= budget {
+            if should_stop(g_step) {
                 break 'outer;
             }
             let idx = perm.narrow(0, batch_i * cfg.batch_size, cfg.batch_size);
@@ -423,9 +433,14 @@ fn compute_curvature(
     let g_loss = -critic.forward_t(&fake).mean(Kind::Float);
     g_loss.backward();
     // Collect parameter tensors and their gradients.
-    let var_store_vars = vs_g.variables(); // HashMap<String, Tensor>
-    let mut params: Vec<Tensor> = var_store_vars.values().map(|v| v.shallow_clone()).collect();
-    let grads: Vec<Tensor> = params.iter().map(|p| p.grad().shallow_clone()).collect();
+    let (mut params, grads): (Vec<Tensor>, Vec<Tensor>) = vs_g
+        .trainable_variables()
+        .into_iter()
+        .filter_map(|p| {
+            let g = p.grad();
+            g.defined().then(|| (p.shallow_clone(), g.shallow_clone()))
+        })
+        .unzip();
 
     let grad_norm_sq: f64 = grads
         .iter()

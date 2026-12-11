@@ -14,7 +14,6 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use tch::Device;
 
 use logan::dataset;
 use logan::export;
@@ -61,9 +60,15 @@ enum Cmd {
         #[arg(long, default_value_t = 0)]
         seed: u64,
 
-        /// Wallclock budget in minutes. Default 10 (spec v0.2.0).
-        #[arg(long, default_value_t = 10)]
+        /// Wallclock budget in minutes. 0 = no wallclock bound when
+        /// --steps is set.
+        #[arg(long, default_value_t = 0)]
         budget_mins: u64,
+
+        /// Fixed generator-step count. Default 500 (spec v0.2.0).
+        /// 0 = wallclock-bounded run.
+        #[arg(long, default_value_t = 500)]
+        steps: u64,
 
         /// Latent vector dimension. Locked at 128 by default.
         #[arg(long, default_value_t = 128)]
@@ -109,7 +114,7 @@ enum Cmd {
 fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
     let cli = Cli::parse();
-    let device = Device::cuda_if_available();
+    let device = logan::device::pick_device();
     eprintln!("device: {:?}", device);
 
     match cli.cmd {
@@ -119,6 +124,7 @@ fn main() -> Result<()> {
             cell,
             seed,
             budget_mins,
+            steps,
             latent_dim,
             batch_size,
             img_size,
@@ -143,6 +149,7 @@ fn main() -> Result<()> {
             let opts = TrainOpts {
                 config: cfg,
                 budget_mins,
+                max_generator_steps: (steps > 0).then_some(steps),
                 seed,
                 cell,
                 out_dir,
